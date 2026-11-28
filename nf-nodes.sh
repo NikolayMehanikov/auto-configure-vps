@@ -27,7 +27,10 @@ sys.exit(sys.version_info < (3, 9))
     exit 1
 fi
 
-exec python3 - "$0" "$@" <<'NOCTA_PYTHON'
+nocta_python_source=$(mktemp)
+trap 'rm -f -- "$nocta_python_source"' EXIT
+
+cat > "$nocta_python_source" <<'NOCTA_PYTHON'
 import base64
 import datetime
 import glob
@@ -47,7 +50,7 @@ import sys
 import tempfile
 import time
 
-VERSION = "1.0"
+VERSION = "1.1"
 STATE_DIR = pathlib.Path("/var/lib/nocta-node-setup")
 STATE_FILE = STATE_DIR / "state.json"
 BACKUP_DIR = pathlib.Path("/var/backups/nocta-node-setup")
@@ -211,6 +214,14 @@ def atomic_write(path, content, mode=0o600):
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+
+def install_runtime(source):
+    content = source.read_bytes()
+    if content.startswith(b"#!"):
+        content = content.partition(b"\n")[2]
+    atomic_write(INSTALLED_SCRIPT, b"#!/usr/bin/python3\n" + content, 0o700)
+    os.chmod(INSTALLED_SCRIPT, 0o700)
 
 
 def save_json(path, value):
@@ -1070,8 +1081,7 @@ def interactive_setup(state, source):
     step(1, "Пакеты")
     install_packages()
     step(2, "Резервные копии и служебный файл")
-    atomic_write(INSTALLED_SCRIPT, source.read_bytes(), 0o700)
-    os.chmod(INSTALLED_SCRIPT, 0o700)
+    install_runtime(source)
     state["role"] = role
     state["version"] = VERSION
     save_json(STATE_FILE, state)
@@ -1105,7 +1115,8 @@ def interrupted(signum, frame):
 
 def main():
     global QUIET
-    arguments = sys.argv[2:]
+    os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    arguments = sys.argv[1:]
     modes = {"--check", "--confirm-ssh", "--rollback-ssh", "--apply-network", "--help"}
     if len(arguments) > 1 or (arguments and arguments[0] not in modes):
         raise SetupError("Неизвестные аргументы. Используй --help")
@@ -1151,7 +1162,7 @@ def main():
                 previous_stdin = sys.stdin
                 try:
                     sys.stdin = terminal
-                    interactive_setup(state, pathlib.Path(sys.argv[1]).resolve())
+                    interactive_setup(state, pathlib.Path(__file__).resolve())
                 finally:
                     sys.stdin = previous_stdin
 
@@ -1166,3 +1177,5 @@ if __name__ == "__main__":
         message(str(error), "error")
         sys.exit(1)
 NOCTA_PYTHON
+
+python3 "$nocta_python_source" "$@"
